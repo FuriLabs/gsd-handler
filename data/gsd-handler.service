@@ -1,0 +1,13 @@
+[Unit]
+Description=GNOME Settings Daemon device specific handler
+After=gnome-session-manager.target
+Requisite=gnome-session-initialized.target
+PartOf=gnome-session-initialized.target
+Before=gnome-session-initialized.target
+
+[Service]
+Slice=session.slice
+ExecStart=/usr/libexec/gsd-handler
+Type=simple
+Restart=on-failure
+TimeoutStopSec=5
