@@ -4,6 +4,7 @@
  */
 
 #include "alsa.h"
+#include "logind.h"
 #include <gio/gio.h>
 #include <stdio.h>
 #include <dirent.h>
@@ -19,6 +20,9 @@ typedef struct {
     GSettings *settings_location;
     GMainLoop *main_loop;
     GDBusConnection *pq_connection;
+
+    LogindMonitor *logind;
+    gboolean night_light_pending;
 
     guint32 original_min_temperature;
     guint32 original_max_temperature;
@@ -38,6 +42,8 @@ init_app_settings()
     settings->settings_location = NULL;
     settings->main_loop = NULL;
     settings->pq_connection = NULL;
+    settings->logind = NULL;
+    settings->night_light_pending = FALSE;
 
     GSettingsSchemaSource *schema_source = g_settings_schema_source_get_default();
 
@@ -96,6 +102,13 @@ call_pq_method(AppSettings *settings,
     g_variant_unref(result);
 }
 
+static gboolean
+screen_is_off(AppSettings *app_settings)
+{
+    return app_settings->logind &&
+           logind_monitor_get_screen_state(app_settings->logind) == LOGIND_SCREEN_OFF;
+}
+
 static void
 on_night_light_enabled(GSettings *settings,
                        gchar *key,
@@ -104,6 +117,13 @@ on_night_light_enabled(GSettings *settings,
     AppSettings *app_settings = (AppSettings*)data;
     gboolean night_light_enabled = g_settings_get_boolean(settings, key);
     g_debug("Current Night Light setting: %s", night_light_enabled ? "enabled" : "disabled");
+
+    /* calling pq while the panel is off hangs the pq hal until pq-2-2 restarts */
+    if (screen_is_off(app_settings)) {
+        g_debug("Screen is off, deferring Night Light change");
+        app_settings->night_light_pending = TRUE;
+        return;
+    }
 
     if (night_light_enabled)
         call_pq_method(app_settings, "EnableBlueLight", 1);
@@ -120,6 +140,12 @@ on_night_light_temperature_changed(GSettings *settings,
     gboolean night_light_enabled = g_settings_get_boolean(settings, "night-light-enabled");
 
     if (night_light_enabled) {
+        if (screen_is_off(app_settings)) {
+            g_debug("Screen is off, deferring Night Light temperature change");
+            app_settings->night_light_pending = TRUE;
+            return;
+        }
+
         guint32 temperature = g_settings_get_uint(settings, key);
 
         guint32 reversed_temperature = app_settings->original_max_temperature -
@@ -134,6 +160,21 @@ on_night_light_temperature_changed(GSettings *settings,
         g_debug("Night Light temperature mapped: %.0f", scaled_temperature);
         call_pq_method(app_settings, "SetBlueLightStrength", (int)scaled_temperature);
     }
+}
+
+static void
+on_logind_screen_changed(LogindScreenState state,
+                         void *data)
+{
+    AppSettings *app_settings = data;
+
+    if (state == LOGIND_SCREEN_OFF || !app_settings->night_light_pending)
+        return;
+
+    app_settings->night_light_pending = FALSE;
+    g_debug("Screen is on, applying deferred Night Light change");
+    on_night_light_enabled(app_settings->settings_color, "night-light-enabled", app_settings);
+    on_night_light_temperature_changed(app_settings->settings_color, "night-light-temperature", app_settings);
 }
 
 static void
@@ -340,6 +381,7 @@ cleanup_app_settings(AppSettings *settings)
     if (settings->main_loop)
         g_main_loop_unref(settings->main_loop);
     g_clear_object(&settings->pq_connection);
+    logind_monitor_free(settings->logind);
 
     free(settings);
 }
@@ -356,6 +398,8 @@ main(int argc, char **argv)
     guint pq_watch_id = 0;
 
     if (app_settings->settings_color) {
+        app_settings->logind = logind_monitor_new(on_logind_screen_changed, app_settings);
+
         pq_watch_id = g_bus_watch_name(G_BUS_TYPE_SESSION,
                                        "io.FuriOS.PQ",
                                        G_BUS_NAME_WATCHER_FLAGS_NONE,
