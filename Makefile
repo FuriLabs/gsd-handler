@@ -3,7 +3,7 @@ CC = gcc
 CFLAGS = $(shell pkg-config --cflags gio-2.0 alsa libandroid-properties) -Iinclude
 LDFLAGS = $(shell pkg-config --libs gio-2.0 alsa libandroid-properties)
 
-SOURCES = src/gsd-handler.c src/alsa.c
+SOURCES = src/gsd-handler.c src/alsa.c src/logind.c
 TARGET = gsd-handler
 
 PREFIX ?= /usr
